@@ -1,0 +1,150 @@
+# Generic hidden-window supervisor.
+#
+# Why this exists: a launcher that runs a service directly (or via
+# `start /min`) gives that service its own console window, and the window owns
+# the process. Closing the window kills the service instantly with no traceback
+# and no Application-log crash entry. That is how graphiti died on 2026-12-02.
+#
+# This script gives every service the same treatment: no window exists to close,
+# stdout/stderr land in a per-service log, and a service whose port stops
+# listening is relaunched.
+#
+# Config format: one JSON file per service, or a single JSON array of them.
+#   { "name": "litellm", "port": 4000, "grace": 90,
+#     "exe": "C:\\path\\litellm.exe", "args": ["--config", "..."],
+#     "cwd": "C:\\path", "env": { "KEY": "value" } }
+# `script` may be used instead of `exe` to run a .cmd/.ps1 hidden.
+
+[CmdletBinding()]
+param([Parameter(Mandatory = $true)][string]$ConfigPath)
+
+$ErrorActionPreference = 'Continue'
+
+$configFile = (Resolve-Path -LiteralPath $ConfigPath).Path
+$configDir  = Split-Path -Parent $configFile
+$logDir     = Join-Path $configDir 'logs'
+if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+$log = Join-Path $logDir 'supervisor.log'
+
+function Write-Log([string]$Message) {
+    Add-Content -Path $log -Value ('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message) -Encoding utf8
+}
+
+function Test-Port([int]$Port) {
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne(1500)) { return $false }
+        $client.EndConnect($iar)
+        return $true
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
+}
+
+function Resolve-ConfigPath([string]$Path) {
+    if ([System.IO.Path]::IsPathRooted($Path)) { return $Path }
+    return (Join-Path $configDir $Path)
+}
+
+$raw = @(Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json)
+if ($raw -isnot [System.Array]) { $raw = @($raw) }
+
+# Service-scoped env is applied per child, not to this process. A shared
+# supervisor must not leak one service's secrets into another's environment.
+
+# Environment inherited by every child. A .cmd that needs more sets it itself.
+$env:PYTHONPATH                 = ''
+$env:VIRTUAL_ENV                = ''
+$env:GRAPHITI_TELEMETRY_ENABLED = 'false'
+$env:GOOGLE_GENAI_USE_VERTEXAI  = 'false'
+$env:NOUS_USER_TAG              = 'user=yuni'
+
+$services = @()
+foreach ($svc in $raw) {
+    $entry = @{ Name = $svc.name; Port = [int]$svc.port; Grace = if ($svc.grace) { [int]$svc.grace } else { 90 } }
+    if ($svc.script) {
+        $entry['File'] = (Resolve-ConfigPath $svc.script)
+        $entry['Kind'] = 'script'
+    } else {
+        $entry['File'] = $svc.exe
+        $entry['Kind'] = 'exe'
+        $entry['Args'] = @($svc.args)
+    }
+    if ($svc.cwd) { $entry['Cwd'] = $svc.cwd }
+    if ($svc.env) {
+        $envMap = @{}
+        foreach ($p in $svc.env.PSObject.Properties) { $envMap[$p.Name] = [string]$p.Value }
+        $entry['Env'] = $envMap
+    }
+    $services += $entry
+}
+
+# Deliberately no mutex: two supervisors coexisting is harmless, both poll the
+# same ports and the losing starter just fails to bind and exits. A mutex would
+# be worse, a session-scoped supervisor would lock out the one started at logon.
+#
+# ponytail: log is capped by rotation on start, not by size. Upgrade path is a
+# size check inside Write-Log if this ever grows past a few MB.
+if ((Test-Path $log) -and ((Get-Item $log).Length -gt 2MB)) {
+    Move-Item -Path $log -Destination ($log + '.1') -Force
+}
+Write-Log ('supervisor started for: ' + (($services | ForEach-Object { $_.Name }) -join ', '))
+
+$startedAt = @{}
+while ($true) {
+    foreach ($svc in $services) {
+        if (Test-Port $svc.Port) {
+            if ($startedAt.ContainsKey($svc.Name)) {
+                Write-Log ('{0}: up on {1}' -f $svc.Name, $svc.Port)
+                $startedAt.Remove($svc.Name)
+            }
+            continue
+        }
+
+        # A cold start can take a minute to bind. Do not stack duplicates.
+        if ($startedAt.ContainsKey($svc.Name)) {
+            $age = ((Get-Date) - $startedAt[$svc.Name]).TotalSeconds
+            if ($age -lt $svc.Grace) { continue }
+            Write-Log ('{0}: still down after {1:N0}s - relaunching' -f $svc.Name, $age)
+        }
+
+        Write-Log ('{0}: port {1} not listening - starting' -f $svc.Name, $svc.Port)
+
+        # Per-service env is set in this process only for the duration of the
+        # Start-Process call, then restored, so services stay isolated.
+        $savedEnv = @{}
+        if ($svc.ContainsKey('Env')) {
+            foreach ($k in $svc.Env.Keys) {
+                $savedEnv[$k] = [System.Environment]::GetEnvironmentVariable($k, 'Process')
+                [System.Environment]::SetEnvironmentVariable($k, $svc.Env[$k], 'Process')
+            }
+        }
+
+        $sp = @{ FilePath = $svc.File; WindowStyle = 'Hidden' }
+        if ($svc.ContainsKey('Cwd')) { $sp['WorkingDirectory'] = $svc.Cwd }
+        if ($svc.Kind -eq 'script') {
+            if ($svc.File -like '*.ps1') {
+                $sp['FilePath'] = 'powershell.exe'
+                $sp['ArgumentList'] = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $svc.File)
+            } else {
+                $sp['FilePath'] = 'cmd.exe'
+                $sp['ArgumentList'] = @('/c', $svc.File)
+            }
+        } elseif ($svc.Args.Count -gt 0) {
+            $sp['ArgumentList'] = $svc.Args
+        }
+        Start-Process @sp | Out-Null
+
+        if ($svc.ContainsKey('Env')) {
+            foreach ($k in $savedEnv.Keys) {
+                [System.Environment]::SetEnvironmentVariable($k, $savedEnv[$k], 'Process')
+            }
+        }
+
+        $startedAt[$svc.Name] = Get-Date
+    }
+    Start-Sleep -Seconds 20
+}

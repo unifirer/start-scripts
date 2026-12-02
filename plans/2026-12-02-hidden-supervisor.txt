@@ -1,0 +1,33 @@
+# ponytail: deliberately no scheduled task, no NSSM, no service wrapper.
+# Startup-folder entry plus port polling covers logon start and crash restart.
+# Upgrade path: register a Scheduled Task with a logon trigger if the machine
+# ever needs to survive a supervisor kill, not just a service crash.
+
+Start-All-Services hidden supervisor notes
+
+What runs
+  Start-All-Services.vbs  detach only, no window
+  start_all_services.bat  same, for double-click use
+  hidden-supervisor.ps1   polls ports, relaunches what is down
+  services.json           the service list
+
+Services and ports
+  litellm       4000
+  graphiti-mcp  8002
+  embed-server  8003
+  ollama        12134
+
+Logs
+  logs\supervisor.log, rotated to .1 past 2 MB
+  graphiti and embed also log under their own mcp_server\logs
+
+Why the old launchers were unsafe
+  start_graphiti_all.bat ran each service with start /min. Each window owned its
+  process. Closing a window killed the service with no traceback and no crash
+  entry. Start-LiteLLM.vbs and Start-Atlas-MCP.vbs ran the service directly, so
+  the same applied. Only Hermes already detached correctly.
+
+Retired
+  start_graphiti_all.bat, Start-LiteLLM.vbs, Start-Atlas-MCP.vbs stay on disk but
+  are no longer wired to startup. Delete them once the supervisor has survived a
+  reboot.
