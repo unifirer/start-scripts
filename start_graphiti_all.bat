@@ -1,33 +1,19 @@
 @echo off
 REM ============================================
-REM Start all Graphiti MCP services as independent windows
+REM Graphiti stack bootstrap (hidden supervisor).
+REM
+REM This used to launch each service with `start /min`, giving every service
+REM its own console window. Those windows OWN the processes -- closing one
+REM kills the service with no traceback and no Application-log crash entry,
+REM which is how graphiti died on 2026-12-02.
+REM
+REM Now everything runs under a hidden supervisor: no window exists to close,
+REM and a service whose port stops listening gets restarted automatically.
+REM This file only detaches it and exits -- it never needs to stay open.
+REM
+REM Supervised: graphiti MCP :8002, embed server :8003.
+REM Ollama (:12134) keeps its own autostart and is no longer touched here.
 REM ============================================
 
-setlocal
-set "PYTHONPATH="
-set "VIRTUAL_ENV="
-set "GRAPHITI_TELEMETRY_ENABLED=false"
-set "GOOGLE_GENAI_USE_VERTEXAI=false"
-
-echo Starting services...
-
-REM LiteLLM is started separately by Start-LiteLLM.vbs in this Startup folder.
-
-REM 1. Start Ollama on :12134 if not already listening (OLLAMA_HOST is a user env var)
-netstat -ano | findstr ":12134" | findstr "LISTENING" >nul
-if errorlevel 1 start "Ollama" /min "C:\Users\yuni\AppData\Local\Programs\Ollama\ollama.exe" serve
-
-REM 2. Start embed server on :8003
-start "EmbedServer" /min "C:\Users\yuni\AppData\Local\Programs\Python\Python312\python.exe" "C:\Users\yuni\AppData\Local\Programs\graphiti-mcp\mcp_server\embed_server.py" 8003
-timeout /t 3 /nobreak >nul
-
-REM 3. Start Graphiti MCP on :8002 with HTTP transport
-start "GraphitiMCP" /min "C:\Users\yuni\AppData\Local\Programs\graphiti-mcp\mcp_server\.venv\Scripts\python.exe" "C:\Users\yuni\AppData\Local\Programs\graphiti-mcp\mcp_server\main.py" --transport http --host 127.0.0.1 --port 8002 --config "C:\Users\yuni\AppData\Local\Programs\graphiti-mcp\mcp_server\config\config-litellm.yaml"
-
-echo Services started. This window can be closed.
-echo.
-echo Services:
-echo   ollama    - http://127.0.0.1:12134
-echo   embed     - http://127.0.0.1:8003
-echo   graphiti  - http://127.0.0.1:8002/mcp/
-echo.
+wscript.exe //B //Nologo "C:\Users\yuni\AppData\Local\Programs\graphiti-mcp\mcp_server\start-graphiti-hidden.vbs"
+exit /b 0
