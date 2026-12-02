@@ -49,8 +49,11 @@ function Resolve-ConfigPath([string]$Path) {
     return (Join-Path $configDir $Path)
 }
 
-$raw = @(Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json)
-if ($raw -isnot [System.Array]) { $raw = @($raw) }
+$jsonText = Get-Content -LiteralPath $configFile -Raw
+$parsed   = $jsonText | ConvertFrom-Json
+# ConvertFrom-Json unwraps a single-element array, so a one-service config
+# arrives as a bare object. Normalise both shapes to a list.
+$raw = if ($parsed -is [System.Array]) { $parsed } else { @($parsed) }
 
 # Service-scoped env is applied per child, not to this process. A shared
 # supervisor must not leak one service's secrets into another's environment.
