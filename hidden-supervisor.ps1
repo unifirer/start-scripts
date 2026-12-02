@@ -24,7 +24,7 @@ $configFile = (Resolve-Path -LiteralPath $ConfigPath).Path
 $configDir  = Split-Path -Parent $configFile
 $logDir     = Join-Path $configDir 'logs'
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
-$log = Join-Path $logDir 'supervisor.log'
+$log = Join-Path $logDir ('supervisor-' + $env:USERNAME + '.log')
 
 function Write-Log([string]$Message) {
     Add-Content -Path $log -Value ('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message) -Encoding utf8

@@ -15,10 +15,11 @@ Services and ports
   litellm       4000
   graphiti-mcp  8002
   embed-server  8003
+  atlas-mcp     3010
   ollama        12134
 
 Logs
-  logs\supervisor.log, rotated to .1 past 2 MB
+  logs\supervisor-<user>.log, rotated to .1 past 2 MB
   graphiti and embed also log under their own mcp_server\logs
 
 Why the old launchers were unsafe
