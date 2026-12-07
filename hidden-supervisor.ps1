@@ -16,7 +16,10 @@
 # `script` may be used instead of `exe` to run a .cmd/.ps1 hidden.
 
 [CmdletBinding()]
-param([Parameter(Mandatory = $true)][string]$ConfigPath)
+# Optional so a bare launch (double-click, or Explorer running this copy out of
+# the Startup folder) cannot stop at a 'Supply values for: ConfigPath' prompt.
+# Defaults to services.json next to this script; launchers may still override.
+param([string]$ConfigPath = (Join-Path $PSScriptRoot 'services.json'))
 
 $ErrorActionPreference = 'Continue'
 
@@ -27,7 +30,12 @@ if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Forc
 $log = Join-Path $logDir ('supervisor-' + $env:USERNAME + '.log')
 
 function Write-Log([string]$Message) {
-    Add-Content -Path $log -Value ('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message) -Encoding utf8
+    # Each supervisor holds no open handle between writes. Add-Content opens,
+    # writes and closes per call, so several supervisors sharing one log never
+    # block each other, and a reader (tail/Get-Content) can always read.
+    $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    try { Add-Content -Path $log -Value $line -Encoding utf8 }
+    catch { Start-Sleep -Milliseconds 100; Add-Content -Path $log -Value $line -Encoding utf8 -ErrorAction SilentlyContinue }
 }
 
 function Test-Port([int]$Port) {
