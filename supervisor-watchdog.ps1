@@ -4,6 +4,9 @@
 # Desktop\start\hidden-supervisor.ps1 with services.json owns everything
 # (litellm:4000, graphiti:8002, embed:8003, atlas:3010, ollama:12134).
 # Runs every 5 minutes from the SupervisorWatchdog scheduled task.
+# DEPLOYMENT RULE: this file is the repo source; the deployed copy at
+# %USERPROFILE%\.local\bin\supervisor-watchdog.ps1 must be updated and verified
+# byte-identical after EVERY change here. See hidden-supervisor.ps1 header.
 # ponytail: process-count check, not log-heartbeat staleness. Upgrade path if a
 # hung-but-alive supervisor ever bites: also check supervisor-yuni.log age.
 $ErrorActionPreference = 'Continue'

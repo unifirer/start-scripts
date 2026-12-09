@@ -14,6 +14,20 @@
 #     "exe": "C:\\path\\litellm.exe", "args": ["--config", "..."],
 #     "cwd": "C:\\path", "env": { "KEY": "value" } }
 # `script` may be used instead of `exe` to run a .cmd/.ps1 hidden.
+#
+# DEPLOYMENT RULE: this repo (Desktop\start) is the source of truth, but the real
+# Windows Startup folder holds deployed copies used by bare logon launches.
+# After EVERY change to a file that has a deployed copy, sync the copy in the
+# same commit session and verify byte-identical:
+#   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\hidden-supervisor.ps1
+#   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\services.json
+#   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Start-All-Services.vbs
+#   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\start_all_services.bat
+#   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\start_graphiti_all.bat
+# The Startup folder is NOT a git repo; never commit there. The watchdog source
+# here deploys to %USERPROFILE%\.local\bin\supervisor-watchdog.ps1 the same way.
+# The VBS in Startup points straight at this repo copy, so logon normally runs
+# the repo version; the Startup copies are the fallback for bare launches.
 
 [CmdletBinding()]
 # Optional so a bare launch (double-click, or Explorer running this copy out of
