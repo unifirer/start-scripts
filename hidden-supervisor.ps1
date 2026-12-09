@@ -105,7 +105,13 @@ if ((Test-Path $log) -and ((Get-Item $log).Length -gt 2MB)) {
 Write-Log ('supervisor started for: ' + (($services | ForEach-Object { $_.Name }) -join ', '))
 
 $startedAt = @{}
+$loopCount = 0
 while ($true) {
+    # ponytail: heartbeat makes a dead supervisor diagnosable from the log tail.
+    # Upgrade path: watchdog keys off this line going stale; today it just counts processes.
+    try {
+        $loopCount++
+        if ($loopCount % 15 -eq 0) { Write-Log ('heartbeat loop=' + $loopCount) }
     foreach ($svc in $services) {
         if (Test-Port $svc.Port) {
             if ($startedAt.ContainsKey($svc.Name)) {
@@ -158,4 +164,10 @@ while ($true) {
         $startedAt[$svc.Name] = Get-Date
     }
     Start-Sleep -Seconds 20
+    } catch {
+        # Never let one bad iteration kill the supervisor. The Dec 2026 outage
+        # was this loop dying silently, leaving every service unsupervised.
+        Write-Log ('loop error (continuing): ' + $_.Exception.Message)
+        Start-Sleep -Seconds 10
+    }
 }
