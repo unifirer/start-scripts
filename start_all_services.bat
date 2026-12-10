@@ -11,7 +11,7 @@ REM Now one hidden supervisor owns them all: no window exists to close, output
 REM goes to logs\, and a service whose port stops listening is relaunched.
 REM This file only detaches it and exits.
 REM
-REM Service list: services.json next to this file.
+REM Service list: embedded in hidden-supervisor.ps1 (no external config file).
 REM ============================================
 
 wscript.exe //B //Nologo "C:\Users\yuni\Desktop\start\Start-All-Services.vbs"

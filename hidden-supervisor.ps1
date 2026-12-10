@@ -9,7 +9,9 @@
 # stdout/stderr land in a per-service log, and a service whose port stops
 # listening is relaunched.
 #
-# Config format: one JSON file per service, or a single JSON array of them.
+# Service list: embedded in $embeddedConfig below (single-quoted here-string).
+# No external config file is required, so any copy of this script (repo or
+# Startup folder) runs standalone with nothing beside it. Entry schema:
 #   { "name": "litellm", "port": 4000, "grace": 90,
 #     "exe": "C:\\path\\litellm.exe", "args": ["--config", "..."],
 #     "cwd": "C:\\path", "env": { "KEY": "value" } }
@@ -20,26 +22,78 @@
 # After EVERY change to a file that has a deployed copy, sync the copy in the
 # same commit session and verify byte-identical:
 #   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\hidden-supervisor.ps1
-#   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\services.json
 #   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\Start-All-Services.vbs
 #   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\start_all_services.bat
 #   %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\start_graphiti_all.bat
+# No config or data files are deployed beside these scripts: the Startup
+# folder holds only auto-start scripts, and the service list is embedded
+# in this supervisor, so there is nothing else for a copy to depend on.
 # The Startup folder is NOT a git repo; never commit there. The watchdog source
 # here deploys to %USERPROFILE%\.local\bin\supervisor-watchdog.ps1 the same way.
 # The VBS in Startup points straight at this repo copy, so logon normally runs
 # the repo version; the Startup copies are the fallback for bare launches.
 
-[CmdletBinding()]
-# Optional so a bare launch (double-click, or Explorer running this copy out of
-# the Startup folder) cannot stop at a 'Supply values for: ConfigPath' prompt.
-# Defaults to services.json next to this script; launchers may still override.
-param([string]$ConfigPath = (Join-Path $PSScriptRoot 'services.json'))
-
 $ErrorActionPreference = 'Continue'
 
-$configFile = (Resolve-Path -LiteralPath $ConfigPath).Path
-$configDir  = Split-Path -Parent $configFile
-$logDir     = Join-Path $configDir 'logs'
+# Embedded service list (JSON, single-quoted here-string: no interpolation,
+# no escaping). Inline so no external config file is required beside any
+# deployed copy of this script.
+$embeddedConfig = @'
+[
+  {
+    "name": "litellm",
+    "port": 4000,
+    "grace": 120,
+    "exe": "C:\\Users\\yuni\\AppData\\Roaming\\uv\\tools\\litellm\\Scripts\\litellm.exe",
+    "args": ["--config", "C:\\Users\\yuni\\litellm\\litellm_config.yaml", "--host", "127.0.0.1", "--port", "4000"],
+    "cwd": "C:\\Users\\yuni\\litellm",
+    "env": {
+      "LITELLM_MASTER_KEY": "sk-1234",
+      "LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY": "true"
+    }
+  },
+  {
+    "name": "graphiti-mcp",
+    "port": 8002,
+    "grace": 100,
+    "script": "C:\\Users\\yuni\\AppData\\Local\\Programs\\graphiti-mcp\\mcp_server\\run-graphiti-http.cmd"
+  },
+  {
+    "name": "embed-server",
+    "port": 8003,
+    "grace": 150,
+    "script": "C:\\Users\\yuni\\AppData\\Local\\Programs\\graphiti-mcp\\mcp_server\\run-embed-server.cmd"
+  },
+  {
+    "name": "atlas-mcp",
+    "port": 3010,
+    "grace": 90,
+    "exe": "C:\\nvm4w\\nodejs\\node.exe",
+    "args": ["dist\\index.js"],
+    "cwd": "J:\\Programs\\npm-global\\node_modules\\atlas-mcp-server",
+    "env": {
+      "NEO4J_URI": "bolt://localhost:7687",
+      "NEO4J_USER": "neo4j",
+      "NEO4J_PASSWORD": "password2",
+      "LOG_LEVEL": "info",
+      "MCP_TRANSPORT_TYPE": "http",
+      "MCP_HTTP_PORT": "3010",
+      "BACKUP_FILE_DIR": "J:\\Programs\\npm-global\\node_modules\\atlas-mcp-server\\astlas-backups"
+    }
+  },
+  {
+    "name": "ollama",
+    "port": 12134,
+    "grace": 60,
+    "exe": "C:\\Users\\yuni\\AppData\\Local\\Programs\\Ollama\\ollama.exe",
+    "args": ["serve"]
+  }
+]
+'@
+
+# Logs always land in the canonical repo logs dir, whichever copy of this
+# script was launched, so a bare Startup launch creates nothing in Startup.
+$logDir = 'C:\Users\yuni\Desktop\start\logs'
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 $log = Join-Path $logDir ('supervisor-' + $env:USERNAME + '.log')
 
@@ -66,12 +120,7 @@ function Test-Port([int]$Port) {
     }
 }
 
-function Resolve-ConfigPath([string]$Path) {
-    if ([System.IO.Path]::IsPathRooted($Path)) { return $Path }
-    return (Join-Path $configDir $Path)
-}
-
-$jsonText = Get-Content -LiteralPath $configFile -Raw
+$jsonText = $embeddedConfig
 $parsed   = $jsonText | ConvertFrom-Json
 # ConvertFrom-Json unwraps a single-element array, so a one-service config
 # arrives as a bare object. Normalise both shapes to a list.
@@ -91,7 +140,7 @@ $services = @()
 foreach ($svc in $raw) {
     $entry = @{ Name = $svc.name; Port = [int]$svc.port; Grace = if ($svc.grace) { [int]$svc.grace } else { 90 } }
     if ($svc.script) {
-        $entry['File'] = (Resolve-ConfigPath $svc.script)
+        $entry['File'] = $svc.script
         $entry['Kind'] = 'script'
     } else {
         $entry['File'] = $svc.exe
