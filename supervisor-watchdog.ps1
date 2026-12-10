@@ -18,6 +18,6 @@ $running = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorA
     Where-Object { $_.CommandLine -match [regex]::Escape($script) }
 if (-not $running) {
     $line = '[{0}] watchdog: starting hidden-supervisor (Desktop\start)' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
-    try { Add-Content -Path $log -Value $line -Encoding utf8 } catch {}
+    try { Add-Content -Path $log -Value $line -Encoding utf8 -ErrorAction Stop } catch {}
     Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`"" -WindowStyle Hidden | Out-Null
 }

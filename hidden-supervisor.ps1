@@ -102,7 +102,10 @@ function Write-Log([string]$Message) {
     # writes and closes per call, so several supervisors sharing one log never
     # block each other, and a reader (tail/Get-Content) can always read.
     $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
-    try { Add-Content -Path $log -Value $line -Encoding utf8 }
+    # -ErrorAction Stop is required: Add-Content errors are non-terminating, so
+    # without it a missing log dir prints straight to the console (the tasks.txt
+    # spam) and the catch/retry below never runs.
+    try { Add-Content -Path $log -Value $line -Encoding utf8 -ErrorAction Stop }
     catch { Start-Sleep -Milliseconds 100; Add-Content -Path $log -Value $line -Encoding utf8 -ErrorAction SilentlyContinue }
 }
 
