@@ -63,13 +63,6 @@ $embeddedConfig = @'
     "script": "C:\\Users\\yuni\\AppData\\Local\\Programs\\graphiti-mcp\\mcp_server\\run-graphiti-http.cmd"
   },
   {
-    "name": "embed-server",
-    "port": 8003,
-    "health": "/health",
-    "grace": 150,
-    "script": "C:\\Users\\yuni\\AppData\\Local\\Programs\\graphiti-mcp\\mcp_server\\run-embed-server.cmd"
-  },
-  {
     "name": "atlas-mcp",
     "port": 3010,
     "health": "/",
@@ -116,11 +109,14 @@ function Write-Log([string]$Message) {
     catch { Start-Sleep -Milliseconds 100; Add-Content -Path $log -Value $line -Encoding utf8 -ErrorAction SilentlyContinue }
 }
 
-# embed-server (:8003) kept supervised as the local embeddings alternative:
-# Graphiti currently uses Voyage cloud (config-litellm.yaml embedder
-# provider=voyage, since 2026-12-02), so nothing calls :8003 day to day.
-# With the HTTP /health probe below it no longer flaps (its old bare-TCP
-# probe false-negatives under load caused 165 relaunches on 2026-12-13).
+# embed-server (:8003) is NOT auto-launched: kept as a manual local
+# alternative only. Graphiti uses Voyage cloud embeddings by default
+# (config-litellm.yaml embedder provider=voyage, since 2026-12-02), so
+# nothing calls :8003 day to day. To use it: run Desktop\start\run-embed-server.cmd
+# manually (repo copy of the custom embed_server.py; source of truth is
+# Desktop\start\embed_server.py), or re-add an entry here with
+# "health": "/health". Do NOT re-add with bare-TCP probing: false negatives
+# under load caused 165 relaunches on 2026-12-13.
 #
 # Liveness is an HTTP GET to each service's "health" path, not a bare TCP
 # connect: a bare connect parks a ThreadingHTTPServer handler thread in
