@@ -159,10 +159,19 @@ foreach ($svc in $raw) {
     $services += $entry
 }
 
-# Deliberately no mutex: two supervisors coexisting is harmless, both poll the
-# same ports and the losing starter just fails to bind and exits. A mutex would
-# be worse, a session-scoped supervisor would lock out the one started at logon.
-#
+# Singleton guard (added 2026-12-13): the old no-mutex design assumed losing
+# starters exit fast. They do not: litellm.exe is a py wrapper that spawns a
+# python child which blocks binding :4000 and hangs during import instead of
+# exiting, and every extra supervisor re-probes embed's flaky TCP connect,
+# so 4 supervisors piled 695 processes / 247 GB commit onto the box.
+# A named mutex is machine-global and cross-session, so the logon supervisor
+# still wins over later manual launches (the case the old comment feared).
+# shortcut: one supervisor per machine; a second user session cannot run its own.
+$supMutex = New-Object System.Threading.Mutex($false, 'Global\HiddenSupervisor-yuni')
+if (-not $supMutex.WaitOne(0)) {
+    Write-Log 'supervisor: another instance already running - exiting'
+    return
+}
 # ponytail: log is capped by rotation on start, not by size. Upgrade path is a
 # size check inside Write-Log if this ever grows past a few MB.
 if ((Test-Path $log) -and ((Get-Item $log).Length -gt 2MB)) {
