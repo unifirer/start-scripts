@@ -110,16 +110,29 @@ function Write-Log([string]$Message) {
 }
 
 function Test-Port([int]$Port) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $client = New-Object System.Net.Sockets.TcpClient
     try {
         $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
-        if (-not $iar.AsyncWaitHandle.WaitOne(1500)) { return $false }
+        $client.ReceiveTimeout = 1500
+        $client.SendTimeout = 1500
+        if (-not $iar.AsyncWaitHandle.WaitOne(1500)) {
+            # Timed out: closing here aborts the pending connect today, instead
+            # of leaking a half-open socket whose server-side thread blocks on
+            # read forever (observed: embed hit 12k threads / 24k handles).
+            try { $client.Close() } catch {}
+            return $false
+        }
         $client.EndConnect($iar)
+        # shortcut: TCP-connect liveness OK for litellm/graphiti/atlas/ollama;
+        # embed-server handler threads still block if a probe connects but
+        # sends nothing. Upgrade path: HTTP GET /health for embed only.
+        if ($sw.ElapsedMilliseconds -gt 1000) { Write-Log ("probe slow port {0}: {1}ms" -f $Port, $sw.ElapsedMilliseconds) }
         return $true
     } catch {
         return $false
     } finally {
-        $client.Close()
+        try { $client.Close() } catch {}
     }
 }
 
