@@ -43,6 +43,7 @@ $embeddedConfig = @'
   {
     "name": "litellm",
     "port": 4000,
+    "health": "/health/liveliness",
     "grace": 120,
     "exe": "C:\\Users\\yuni\\AppData\\Roaming\\uv\\tools\\litellm\\Scripts\\litellm.exe",
     "args": ["--config", "C:\\Users\\yuni\\litellm\\litellm_config.yaml", "--host", "127.0.0.1", "--port", "4000"],
@@ -55,18 +56,14 @@ $embeddedConfig = @'
   {
     "name": "graphiti-mcp",
     "port": 8002,
+    "health": "/health",
     "grace": 100,
     "script": "C:\\Users\\yuni\\AppData\\Local\\Programs\\graphiti-mcp\\mcp_server\\run-graphiti-http.cmd"
   },
   {
-    "name": "embed-server",
-    "port": 8003,
-    "grace": 150,
-    "script": "C:\\Users\\yuni\\AppData\\Local\\Programs\\graphiti-mcp\\mcp_server\\run-embed-server.cmd"
-  },
-  {
     "name": "atlas-mcp",
     "port": 3010,
+    "health": "/",
     "grace": 90,
     "exe": "C:\\nvm4w\\nodejs\\node.exe",
     "args": ["dist\\index.js"],
@@ -84,6 +81,7 @@ $embeddedConfig = @'
   {
     "name": "ollama",
     "port": 12134,
+    "health": "/",
     "grace": 60,
     "exe": "C:\\Users\\yuni\\AppData\\Local\\Programs\\Ollama\\ollama.exe",
     "args": ["serve"]
@@ -109,30 +107,40 @@ function Write-Log([string]$Message) {
     catch { Start-Sleep -Milliseconds 100; Add-Content -Path $log -Value $line -Encoding utf8 -ErrorAction SilentlyContinue }
 }
 
-function Test-Port([int]$Port) {
+# embed-server (:8003) removed 2026-12-13: Graphiti embeddings moved to Voyage
+# cloud on 2026-12-02 (config-litellm.yaml embedder provider=voyage); nothing
+# calls :8003 (zero POSTs in embed-server.log, no ESTABLISHED clients). Its
+# bare-TCP probe flapping caused 165 supervisor relaunches on 2026-12-13.
+# Files kept on disk (embed_server.py, run-embed-server.cmd) for manual use;
+# re-add the JSON entry above to supervise it again.
+#
+# Liveness is an HTTP GET to each service's "health" path, not a bare TCP
+# connect: a bare connect parks a ThreadingHTTPServer handler thread in
+# readline() forever (embed hit 12k threads), and a hung-but-listening
+# process looks healthy to TCP. Any HTTP response (incl. 404/401 from the
+# app) counts as up; only transport failure/timeout counts as down.
+function Test-Service([int]$Port, [string]$Health) {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $client = New-Object System.Net.Sockets.TcpClient
+    $req = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$Port$Health")
+    $req.Timeout = 3000
+    $req.ReadWriteTimeout = 3000
+    $req.Method = 'GET'
     try {
-        $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
-        $client.ReceiveTimeout = 1500
-        $client.SendTimeout = 1500
-        if (-not $iar.AsyncWaitHandle.WaitOne(1500)) {
-            # Timed out: closing here aborts the pending connect today, instead
-            # of leaking a half-open socket whose server-side thread blocks on
-            # read forever (observed: embed hit 12k threads / 24k handles).
-            try { $client.Close() } catch {}
-            return $false
-        }
-        $client.EndConnect($iar)
-        # shortcut: TCP-connect liveness OK for litellm/graphiti/atlas/ollama;
-        # embed-server handler threads still block if a probe connects but
-        # sends nothing. Upgrade path: HTTP GET /health for embed only.
+        $resp = $req.GetResponse()
+        $resp.Close()
+        $sw.Stop()
         if ($sw.ElapsedMilliseconds -gt 1000) { Write-Log ("probe slow port {0}: {1}ms" -f $Port, $sw.ElapsedMilliseconds) }
         return $true
+    } catch [System.Net.WebException] {
+        $sw.Stop()
+        if ($_.Exception.Response) {
+            # App answered with an error status: alive (e.g. atlas 404).
+            try { $_.Exception.Response.Close() } catch {}
+            return $true
+        }
+        return $false
     } catch {
         return $false
-    } finally {
-        try { $client.Close() } catch {}
     }
 }
 
@@ -154,7 +162,7 @@ $env:NOUS_USER_TAG              = 'user=yuni'
 
 $services = @()
 foreach ($svc in $raw) {
-    $entry = @{ Name = $svc.name; Port = [int]$svc.port; Grace = if ($svc.grace) { [int]$svc.grace } else { 90 } }
+    $entry = @{ Name = $svc.name; Port = [int]$svc.port; Grace = if ($svc.grace) { [int]$svc.grace } else { 90 }; Health = if ($svc.health) { [string]$svc.health } else { '/' } }
     if ($svc.script) {
         $entry['File'] = $svc.script
         $entry['Kind'] = 'script'
@@ -201,7 +209,7 @@ while ($true) {
         $loopCount++
         if ($loopCount % 15 -eq 0) { Write-Log ('heartbeat loop=' + $loopCount) }
     foreach ($svc in $services) {
-        if (Test-Port $svc.Port) {
+        if (Test-Service $svc.Port $svc.Health) {
             if ($startedAt.ContainsKey($svc.Name)) {
                 Write-Log ('{0}: up on {1}' -f $svc.Name, $svc.Port)
                 $startedAt.Remove($svc.Name)
