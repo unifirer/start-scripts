@@ -28,8 +28,10 @@
 # No config or data files are deployed beside these scripts: the Startup
 # folder holds only auto-start scripts, and the service list is embedded
 # in this supervisor, so there is nothing else for a copy to depend on.
-# The Startup folder is NOT a git repo; never commit there. The watchdog source
-# here deploys to %USERPROFILE%\.local\bin\supervisor-watchdog.ps1 the same way.
+# The Startup folder is NOT a git repo; never commit there. The watchdog and
+# MMO sync run in place from this repo via supervisor-watchdog-hidden.vbs and
+# mmo-beads-sync-hidden.vbs (scheduled tasks \SupervisorWatchdog and
+# \MMO-Beads-Sync); neither has a deployed copy elsewhere.
 # The VBS in Startup points straight at this repo copy, so logon normally runs
 # the repo version; the Startup copies are the fallback for bare launches.
 
