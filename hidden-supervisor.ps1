@@ -63,6 +63,14 @@ $embeddedConfig = @'
     "script": "C:\\Users\\yuni\\AppData\\Local\\Programs\\graphiti-mcp\\mcp_server\\run-graphiti-http.cmd"
   },
   {
+    "name": "embed-server",
+    "port": 8003,
+    "health": "/health",
+    "grace": 150,
+    "ifUsed": true,
+    "script": "C:\\Users\\yuni\\Desktop\\start\\run-embed-server.cmd"
+  },
+  {
     "name": "atlas-mcp",
     "port": 3010,
     "health": "/",
@@ -109,14 +117,15 @@ function Write-Log([string]$Message) {
     catch { Start-Sleep -Milliseconds 100; Add-Content -Path $log -Value $line -Encoding utf8 -ErrorAction SilentlyContinue }
 }
 
-# embed-server (:8003) is NOT auto-launched: kept as a manual local
-# alternative only. Graphiti uses Voyage cloud embeddings by default
-# (config-litellm.yaml embedder provider=voyage, since 2026-12-02), so
-# nothing calls :8003 day to day. To use it: run Desktop\start\run-embed-server.cmd
-# manually (repo copy of the custom embed_server.py; source of truth is
-# Desktop\start\embed_server.py), or re-add an entry here with
-# "health": "/health". Do NOT re-add with bare-TCP probing: false negatives
-# under load caused 165 relaunches on 2026-12-13.
+# embed-server (:8003) is conditional ("ifUsed": true): the supervisor does
+# NOT cold-start it (Graphiti uses Voyage cloud embeddings by default, so
+# nothing calls :8003 day to day), but once it is running -- launched
+# manually via Desktop\start\run-embed-server.cmd -- the supervisor adopts
+# it: health-probes it every cycle and relaunches it if it dies. Adoption
+# is proven by the HTTP /health probe succeeding (or a relaunch in flight);
+# a cold embed still loading its model does not answer yet, so adoption
+# also accepts a live embed_server.py process (thrashing probes alone can
+# never false-adopt: HTTP health, not bare TCP, is the liveness signal).
 #
 # Liveness is an HTTP GET to each service's "health" path, not a bare TCP
 # connect: a bare connect parks a ThreadingHTTPServer handler thread in
@@ -166,7 +175,7 @@ $env:NOUS_USER_TAG              = 'user=yuni'
 
 $services = @()
 foreach ($svc in $raw) {
-    $entry = @{ Name = $svc.name; Port = [int]$svc.port; Grace = if ($svc.grace) { [int]$svc.grace } else { 90 }; Health = if ($svc.health) { [string]$svc.health } else { '/' } }
+    $entry = @{ Name = $svc.name; Port = [int]$svc.port; Grace = if ($svc.grace) { [int]$svc.grace } else { 90 }; Health = if ($svc.health) { [string]$svc.health } else { '/' }; IfUsed = [bool]$svc.ifUsed }
     if ($svc.script) {
         $entry['File'] = $svc.script
         $entry['Kind'] = 'script'
@@ -205,6 +214,7 @@ if ((Test-Path $log) -and ((Get-Item $log).Length -gt 2MB)) {
 Write-Log ('supervisor started for: ' + (($services | ForEach-Object { $_.Name }) -join ', '))
 
 $startedAt = @{}
+$adopted = @{}
 $loopCount = 0
 while ($true) {
     # ponytail: heartbeat makes a dead supervisor diagnosable from the log tail.
@@ -214,6 +224,10 @@ while ($true) {
         if ($loopCount % 15 -eq 0) { Write-Log ('heartbeat loop=' + $loopCount) }
     foreach ($svc in $services) {
         if (Test-Service $svc.Port $svc.Health) {
+            if ($svc.IfUsed -and -not $adopted.ContainsKey($svc.Name)) {
+                Write-Log ('{0}: adopted (already running, now managed)' -f $svc.Name)
+                $adopted[$svc.Name] = $true
+            }
             if ($startedAt.ContainsKey($svc.Name)) {
                 Write-Log ('{0}: up on {1}' -f $svc.Name, $svc.Port)
                 $startedAt.Remove($svc.Name)
@@ -226,6 +240,16 @@ while ($true) {
             $age = ((Get-Date) - $startedAt[$svc.Name]).TotalSeconds
             if ($age -lt $svc.Grace) { continue }
             Write-Log ('{0}: still down after {1:N0}s - relaunching' -f $svc.Name, $age)
+        } elseif ($svc.IfUsed -and -not $adopted.ContainsKey($svc.Name)) {
+            # Not running and never adopted: leave it off (not required).
+            # Adoption below only fires on a live, healthy embed process.
+            $proc = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.CommandLine -match 'embed_server\.py' } | Select-Object -First 1
+            if (-not $proc) { continue }
+            Write-Log ('{0}: detected running (model loading?) - adopting, will manage' -f $svc.Name)
+            $adopted[$svc.Name] = $true
+            $startedAt[$svc.Name] = Get-Date
+            continue
         }
 
         Write-Log ('{0}: port {1} not listening - starting' -f $svc.Name, $svc.Port)
